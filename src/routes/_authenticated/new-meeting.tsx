@@ -11,6 +11,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Badge } from "@/components/ui/badge";
+import { supabase } from "@/integrations/supabase/client";
 
 export const Route = createFileRoute("/_authenticated/new-meeting")({
   head: () => ({
@@ -95,10 +96,33 @@ function NewMeeting() {
           setProgress(
             Math.round(transcribeStart + ((i) / chunks.length) * (transcribeEnd - transcribeStart)),
           );
-          const fd = new FormData();
-          fd.append("file", chunks[i]);
-          const res = await runTranscribe({ data: fd });
-          parts.push(res.text);
+          const fileName =
+    `uploads/${crypto.randomUUID()}.wav`;
+
+const { error: uploadError } =
+    await supabase.storage
+        .from("meeting-audio")
+        .upload(
+            fileName,
+            chunks[i],
+            {
+                upsert: false,
+                contentType: chunks[i].type,
+            }
+        );
+
+if (uploadError) {
+    throw new Error(uploadError.message);
+}
+
+const res =
+    await runTranscribe({
+        data: {
+            path: fileName,
+        },
+    });
+
+parts.push(res.text);
           setProgress(
             Math.round(transcribeStart + ((i + 1) / chunks.length) * (transcribeEnd - transcribeStart)),
           );

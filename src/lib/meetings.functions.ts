@@ -1,4 +1,5 @@
 import { createServerFn } from "@tanstack/react-start";
+import { createClient } from "@supabase/supabase-js";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { z } from "zod";
 
@@ -450,33 +451,97 @@ export const analyzeMeeting = createServerFn({ method: "POST" })
     return assertAnalysis(merged, fullFallback);
   });
 
-export const transcribeAudio = createServerFn({ method: "POST" })
+export const transcribeAudio = createServerFn({
+  method: "POST",
+})
   .middleware([requireSupabaseAuth])
   .inputValidator((input: unknown) => {
-    if (!(input instanceof FormData)) throw new Error("Expected FormData");
-    const file = input.get("file");
-    if (!(file instanceof File)) throw new Error("No audio file provided");
-    if (file.size > 25 * 1024 * 1024) throw new Error("Audio chunk too large (max 25MB per request).");
-    return { file };
+    const parsed = z.object({
+      path: z.string(),
+    }).parse(input);
+
+    return parsed;
   })
   .handler(async ({ data }) => {
     const apiKey = process.env.GROQ_API_KEY;
-    if (!apiKey) throw new Error("GROQ_API_KEY is not configured");
-    const form = new FormData();
-    form.append("model", "whisper-large-v3-turbo");
-    form.append("response_format", "json");
-    form.append("file", data.file, data.file.name || "recording.webm");
-    const res = await fetch("https://api.groq.com/openai/v1/audio/transcriptions", {
-      method: "POST",
-      headers: { Authorization: `Bearer ${apiKey}` },
-      body: form,
-    });
-    if (!res.ok) {
-      const body = await res.text().catch(() => "");
-      throw new Error(`Transcription failed (${res.status}): ${body.slice(0, 300)}`);
+
+    const supabaseUrl = process.env.SUPABASE_URL!;
+    const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY!;
+
+    if (!apiKey)
+      throw new Error("Missing GROQ_API_KEY");
+
+    if (!serviceKey)
+      throw new Error("Missing SUPABASE_SERVICE_ROLE_KEY");
+
+    const admin = createClient(
+      supabaseUrl,
+      serviceKey
+    );
+
+    const { data: audio, error } =
+      await admin.storage
+        .from("meeting-audio")
+        .download(data.path);
+
+    if (error || !audio) {
+      throw new Error(
+        "Unable to download uploaded audio."
+      );
     }
-    const json = (await res.json()) as { text?: string };
-    return { text: json.text ?? "" };
+
+    const buffer =
+      await audio.arrayBuffer();
+
+    const form = new FormData();
+
+    form.append(
+      "file",
+      new File(
+        [buffer],
+        "audio.wav",
+        {
+          type: audio.type || "audio/wav",
+        }
+      )
+    );
+
+    form.append(
+      "model",
+      "whisper-large-v3-turbo"
+    );
+
+    form.append(
+      "response_format",
+      "json"
+    );
+
+    const response = await fetch(
+      "https://api.groq.com/openai/v1/audio/transcriptions",
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: form,
+      }
+    );
+
+    await admin.storage
+      .from("meeting-audio")
+      .remove([data.path]);
+
+    if (!response.ok) {
+      throw new Error(
+        await response.text()
+      );
+    }
+
+    const json = await response.json();
+
+    return {
+      text: json.text ?? "",
+    };
   });
 
 export const generateFollowupEmail = createServerFn({ method: "POST" })
